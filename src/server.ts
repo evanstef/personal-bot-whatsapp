@@ -4,7 +4,7 @@ import path from "node:path";
 import express, { type NextFunction, type Request, type Response } from "express";
 import qrcode from "qrcode-terminal";
 import pino from "pino";
-import type { WASocket } from "@whiskeysockets/baileys";
+import type { WASocket, proto } from "@whiskeysockets/baileys";
 
 type Status = "starting" | "need_qr" | "ready" | "disconnected";
 
@@ -14,6 +14,7 @@ const AUTH_DIR = process.env.AUTH_DIR || "./.baileys_auth";
 
 const RECONNECT_MIN_MS = 3_000;
 const RECONNECT_MAX_MS = 60_000;
+const MAKS_SIMPANAN = 500;
 
 let status: Status = "starting";
 let lastQr: string | null = null;
@@ -21,6 +22,28 @@ let sock: WASocket | null = null;
 let jedaSambung = RECONNECT_MIN_MS;
 let antre: NodeJS.Timeout | null = null;
 let pernahTersambung = false;
+
+/** Isi pesan terkirim, per id. Perangkat penerima yang gagal membuka pesan akan
+ *  minta kirim ulang; tanpa isi aslinya Baileys diam saja dan penerima tertahan di
+ *  "Menunggu pesan ini" selamanya. Hilang saat restart — pesan lama tak terselamatkan. */
+const simpanan = new Map<string, proto.IMessage>();
+
+function simpan(id: string, isi: proto.IMessage): void {
+  simpanan.set(id, isi);
+  // Map urut sisip: yang pertama = yang paling lama
+  if (simpanan.size > MAKS_SIMPANAN) {
+    const tertua = simpanan.keys().next().value;
+    if (tertua) simpanan.delete(tertua);
+  }
+}
+
+async function ambilPesan(key: proto.IMessageKey): Promise<proto.IMessage | undefined> {
+  const isi = key.id ? simpanan.get(key.id) : undefined;
+  console.log(
+    `[wa] ${key.participant ?? key.remoteJid} minta kirim ulang ${key.id} → ${isi ? "dikirim ulang" : "TIDAK ketemu"}`,
+  );
+  return isi;
+}
 
 /** Buang sesi Signal per-perangkat, sisakan identitas & kunci akun.
  *
@@ -101,6 +124,7 @@ async function sambung(): Promise<void> {
     // umur QR sebelum socket ditutup; bawaannya 60 dtk, terlalu mepet untuk
     // alur "buka terminal, ambil HP, cari menu Perangkat Tertaut"
     qrTimeout: 180_000,
+    getMessage: ambilPesan,
   });
   sock = s;
 
@@ -209,6 +233,7 @@ app.post("/send", auth, async (req: Request, res: Response): Promise<void> => {
   }
   try {
     const sent = await sock.sendMessage(keJid(chatId), { text: message });
+    if (sent?.key?.id && sent.message) simpan(sent.key.id, sent.message);
     res.json({ ok: true, id: sent?.key?.id ?? null });
   } catch (e) {
     res.status(500).json({ error: String((e as Error)?.message ?? e) });
