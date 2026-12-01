@@ -101,6 +101,7 @@ async function sambung(): Promise<void> {
     default: makeWASocket,
     useMultiFileAuthState,
     fetchLatestBaileysVersion,
+    fetchLatestWaWebVersion,
     DisconnectReason,
     Browsers,
   } = await import("@whiskeysockets/baileys");
@@ -108,10 +109,17 @@ async function sambung(): Promise<void> {
   const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
 
   let version: [number, number, number] | undefined;
-  try {
-    ({ version } = await fetchLatestBaileysVersion());
-  } catch {
-    version = undefined; // pakai versi bawaan paket
+  // Versi dari repo Baileys bisa basi → WA tolak dengan 405. Ambil dari WA Web langsung;
+  // fungsi ini tidak throw saat gagal (balikin versi bawaan, isLatest=false), jadi cek isLatest.
+  const waWeb = await fetchLatestWaWebVersion({});
+  if (waWeb.isLatest) {
+    version = waWeb.version;
+  } else {
+    try {
+      ({ version } = await fetchLatestBaileysVersion());
+    } catch {
+      version = undefined; // pakai versi bawaan paket
+    }
   }
 
   const s = makeWASocket({
